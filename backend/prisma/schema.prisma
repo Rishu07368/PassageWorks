@@ -14,11 +14,16 @@ model User {
   passwordHash String
   role         String
   accountStatus String           @default("PENDING")
+  preferencesJson String        @default("{}")
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
   projects     Project[]
   reports      PedestrianReport[]
   savedRoutes  SavedRoute[]
+  committedVersions ProjectVersion[] @relation("VersionCommitter")
+  activities   ProjectActivity[]
+  reviewedReports PedestrianReport[] @relation("ReportReviewer")
+  reportReviews ReportReview[] @relation("ReviewActor")
 }
 
 model Project {
@@ -33,6 +38,52 @@ model Project {
   updatedAt    DateTime            @updatedAt
   zones        ConstructionZone[]
   simulations  SimulationResult[]
+  activePublishedVersionId String? @unique
+  activePublishedVersion ProjectVersion? @relation("ActiveProjectVersion", fields: [activePublishedVersionId], references: [id], onDelete: SetNull)
+  versions     ProjectVersion[] @relation("ProjectVersions")
+  draft        ProjectDraft?
+  activities   ProjectActivity[]
+}
+
+model ProjectVersion {
+  id            String   @id @default(cuid())
+  projectId     String
+  project       Project  @relation("ProjectVersions", fields: [projectId], references: [id], onDelete: Cascade)
+  activeFor     Project? @relation("ActiveProjectVersion")
+  versionNumber Int
+  snapshotJson  String
+  summary       String
+  committedById String
+  committedBy   User     @relation("VersionCommitter", fields: [committedById], references: [id])
+  createdAt     DateTime @default(now())
+  @@unique([projectId, versionNumber])
+  @@index([projectId, createdAt])
+}
+
+model ProjectDraft {
+  id          String   @id @default(cuid())
+  projectId   String   @unique
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  baseVersion Int
+  snapshotJson String
+  updatedById String
+  updatedAt   DateTime @updatedAt
+}
+
+model ProjectActivity {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actorId   String?
+  actor     User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action    String
+  summary   String
+  entityType String?
+  entityId  String?
+  beforeJson String?
+  afterJson  String?
+  createdAt DateTime @default(now())
+  @@index([projectId, createdAt])
 }
 
 model ConstructionZone {
@@ -58,7 +109,27 @@ model PedestrianReport {
   issueType          String
   description        String
   verificationStatus String   @default("PENDING")
+  reviewNote         String?
+  reviewedById       String?
+  reviewedBy         User?    @relation("ReportReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt         DateTime?
+  pedestrianProfile  String?
   createdAt          DateTime @default(now())
+  reviewHistory      ReportReview[]
+  @@index([verificationStatus, createdAt])
+}
+
+model ReportReview {
+  id        String   @id @default(cuid())
+  reportId  String
+  report    PedestrianReport @relation(fields:[reportId],references:[id],onDelete:Cascade)
+  reviewerId String
+  reviewer  User @relation("ReviewActor",fields:[reviewerId],references:[id])
+  oldStatus String
+  newStatus String
+  note      String?
+  createdAt DateTime @default(now())
+  @@index([reportId,createdAt])
 }
 
 model SimulationResult {
@@ -72,7 +143,11 @@ model SimulationResult {
   bottlenecks        String
   accessibilityIssues String
   resultsJson        String
+  seed               Int      @default(20261219)
+  configJson         String   @default("{}")
+  publishedVersionId String?
   createdAt          DateTime @default(now())
+  @@index([projectId,createdAt])
 }
 
 model SavedRoute {

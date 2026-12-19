@@ -4,15 +4,17 @@ export type Layout = "EXISTING" | "PROPOSED" | "ALTERNATIVE";
 export type SimulationStatus = "READY" | "RUNNING" | "PAUSED" | "COMPLETED" | "ERROR";
 
 export type SimulationEdge = {
+  id?: string;
   from: string;
   to: string;
   distance: number;
-  width: number;
+  width: number | null;
   capacity: number;
   crossing: boolean;
-  stepFree: boolean;
-  ramp: boolean;
-  lighting: number;
+  stepFree: boolean | null;
+  ramp: boolean | null;
+  lighting: number | null;
+  status?: "OPEN" | "RESTRICTED" | "BLOCKED";
 };
 
 export type Agent = {
@@ -46,6 +48,8 @@ export type SimulationSnapshot = {
   duration: number;
   agents: Agent[];
   occupancy: Record<string, number>;
+  nodes: Record<string,[number,number,number]>;
+  edges: SimulationEdge[];
   generated: number;
   completed: number;
   unreachable: number;
@@ -59,6 +63,7 @@ export type SimulationSnapshot = {
   bottlenecks: string[];
   series: TimeSeriesPoint[];
   diagnostic: string;
+  configuration: { seed:number; arrivalRate:number; duration:number; startingPopulation:number; weather:Weather; layout:Layout };
 };
 
 export const graphNodes: Record<string, [number, number, number]> = {
@@ -76,7 +81,7 @@ export const graphEdges: SimulationEdge[] = [
   { from:"A",to:"F",distance:260,width:1.8,capacity:14,crossing:false,stepFree:true,ramp:true,lighting:.5 },
   { from:"B",to:"C",distance:180,width:2.4,capacity:16,crossing:true,stepFree:true,ramp:true,lighting:1 },
   { from:"B",to:"F",distance:150,width:2,capacity:15,crossing:false,stepFree:true,ramp:true,lighting:.8 },
-  { from:"C",to:"D",distance:110,width:1.2,capacity:7,crossing:false,stepFree:false,ramp:false,lighting:.3 },
+  { from:"C",to:"D",distance:110,width:1.2,capacity:7,crossing:false,stepFree:false,ramp:false,lighting:.3,status:"BLOCKED" },
   { from:"D",to:"E",distance:140,width:2.6,capacity:18,crossing:true,stepFree:true,ramp:true,lighting:1 },
   { from:"D",to:"G",distance:210,width:1.9,capacity:14,crossing:false,stepFree:true,ramp:true,lighting:.7 },
   { from:"E",to:"G",distance:140,width:2.2,capacity:16,crossing:true,stepFree:true,ramp:true,lighting:1 },
@@ -110,46 +115,67 @@ export class PedestrianSimulationEngine {
   occupancy: Record<string,number> = {};
   series: TimeSeriesPoint[] = [];
   blockedEdges = new Set<string>();
+  nodes:Record<string,[number,number,number]>;
+  edges:SimulationEdge[];
+  private readonly baseEdges:SimulationEdge[];
+  private readonly baseNodes:Record<string,[number,number,number]>;
+  private readonly originNodes:string[];
+  private readonly destinationNodes:string[];
+  private readonly seed:number;
+  private peakQueue=0;
+  private peakCongestion=0;
+  private peakBottlenecks=new Set<string>();
   private random: () => number;
   private nextId = 1;
   private arrivalRemainder = 0;
 
-  constructor(config:{duration:number;arrivalRate:number;weather:Weather;layout:Layout;startingPopulation:number;seed?:number}) {
+  constructor(config:{duration:number;arrivalRate:number;weather:Weather;layout:Layout;startingPopulation:number;seed?:number;network?:{nodes:Record<string,[number,number,number]>;edges:SimulationEdge[];origins?:string[];destinations?:string[]}}) {
     this.duration=config.duration;
     this.arrivalRate=config.arrivalRate;
     this.weather=config.weather;
     this.layout=config.layout;
     this.startingPopulation=config.startingPopulation;
-    this.random=mulberry32(config.seed ?? 20261219);
+    this.seed=config.seed ?? 20261219;
+    this.random=mulberry32(this.seed);
+    this.baseNodes=Object.fromEntries(Object.entries(config.network?.nodes||graphNodes).map(([id,pos])=>[id,[...pos] as [number,number,number]]));
+    const configuredOrigins=config.network?.origins?.filter(id=>id in this.baseNodes)||[];
+    const configuredDestinations=config.network?.destinations?.filter(id=>id in this.baseNodes)||[];
+    this.originNodes=configuredOrigins.length?configuredOrigins:["A","A","F","B"].filter(id=>id in this.baseNodes);
+    this.destinationNodes=configuredDestinations.length?configuredDestinations:["E","G","D","E"].filter(id=>id in this.baseNodes);
+    this.baseEdges=(config.network?.edges||graphEdges).map(edge=>({...edge}));
+    this.nodes=Object.fromEntries(Object.entries(this.baseNodes).map(([id,pos])=>[id,[...pos] as [number,number,number]]));
+    this.edges=this.baseEdges.map(edge=>({...edge}));
   }
 
   edgeAccess(edge:SimulationEdge, profile:Profile) {
-    if (profile==="WHEELCHAIR" && (!edge.stepFree || !edge.ramp || edge.width < 1.8)) return false;
-    if (profile==="STROLLER" && (!edge.stepFree || edge.width < 1.2)) return false;
-    if (profile==="LOW_VISION" && edge.lighting < .7) return false;
+    if (profile==="WHEELCHAIR" && (edge.stepFree !== true || edge.ramp !== true || edge.width === null || edge.width < 1.5)) return false;
+    if (profile==="STROLLER" && (edge.stepFree !== true || edge.width === null || edge.width < 1.4)) return false;
+    if (profile==="LOW_VISION" && (edge.lighting === null || edge.lighting < .7)) return false;
     return true;
   }
 
   findRoute(origin:string,destination:string,profile:Profile) {
-    const dist:Record<string,number>={}; const prev:Record<string,string>={}; const queue=new Set(Object.keys(graphNodes));
-    Object.keys(graphNodes).forEach(n=>dist[n]=Infinity); dist[origin]=0;
+    const dist:Record<string,number>={}; const prev:Record<string,string>={}; const queue=new Set(Object.keys(this.nodes));
+    Object.keys(this.nodes).forEach(n=>dist[n]=Infinity); dist[origin]=0;
     while(queue.size) {
       let current="";
       let best=Infinity;
       queue.forEach(n=>{if(dist[n]<best){best=dist[n];current=n}});
       if(!current||current===destination)break;
       queue.delete(current);
-      graphEdges.forEach(edge=>{
+      this.edges.forEach(edge=>{
         let neighbor="";
         if(edge.from===current)neighbor=edge.to;
         else if(edge.to===current)neighbor=edge.from;
         else return;
         const key=edgeKey(edge.from,edge.to);
-        if(this.blockedEdges.has(key)||!this.edgeAccess(edge,profile))return;
+        if(this.blockedEdges.has(key)||edge.status==="BLOCKED"||!this.edgeAccess(edge,profile))return;
         const fog=this.weather==="FOG"&&edge.crossing?edge.distance*.012:0;
         const cold=this.weather==="COLD"&&edge.distance>140?edge.distance*.003:0;
-        const lowLight=profile==="LOW_VISION"?(1-edge.lighting)*edge.distance*.02:0;
-        const cost=edge.distance+edge.distance*0.04*(edge.width<1.5?1:0)+fog+cold+lowLight;
+        const lowLight=profile==="LOW_VISION"?(1-(edge.lighting??0))*edge.distance*.02:0;
+        const widthPenalty=edge.width===null?edge.distance*.12:edge.width<1.5?edge.distance*.08:0;
+        const restriction=edge.status==="RESTRICTED"?edge.distance*.35:0;
+        const cost=edge.distance+widthPenalty+fog+cold+lowLight+restriction;
         if(dist[current]+cost<dist[neighbor]){dist[neighbor]=dist[current]+cost;prev[neighbor]=current}
       });
     }
@@ -162,12 +188,29 @@ export class PedestrianSimulationEngine {
   setLayout(layout:Layout) {
     this.layout=layout;
     this.blockedEdges=new Set();
-    if(layout==="EXISTING")this.blockedEdges.add(edgeKey("C","D"));
-    if(layout==="PROPOSED"){this.blockedEdges.add(edgeKey("C","D"))}
-    if(layout==="ALTERNATIVE"){this.blockedEdges.add(edgeKey("C","D"))}
+    this.nodes=Object.fromEntries(Object.entries(this.baseNodes).map(([id,pos])=>[id,[...pos] as [number,number,number]]));
+    this.edges=this.baseEdges.map(edge=>({...edge}));
+    const setEdge=(id:string,updates:Partial<SimulationEdge>)=>{
+      const edge=this.edges.find(item=>edgeKey(item.from,item.to)===id);
+      if(edge)Object.assign(edge,updates);
+    };
+    if(layout==="PROPOSED"){
+      setEdge("C-D",{status:"OPEN",width:2.7,capacity:27,stepFree:true,ramp:true,lighting:.9});
+    }
+    if(layout==="ALTERNATIVE"){
+      setEdge("D-G",{status:"BLOCKED"});
+      setEdge("C-D",{status:"RESTRICTED",width:1.6,capacity:12,stepFree:true,ramp:true,lighting:.8});
+    }
+    this.edges.forEach(edge=>{if(edge.status==="BLOCKED")this.blockedEdges.add(edgeKey(edge.from,edge.to))});
     this.agents.forEach(agent=>{
       if(agent.completed||agent.unreachable)return;
-      const route=this.findRoute(agent.origin,agent.destination,agent.profile);
+      const from=agent.route[agent.edgeIndex];
+      const to=agent.route[agent.edgeIndex+1];
+      const current=this.edges.find(edge=>edgeKey(edge.from,edge.to)===edgeKey(from||"",to||""));
+      if(current&&current.status!=="BLOCKED")return;
+      const nextNode=current&&agent.edgeProgress>=current.distance/2?current.to:from;
+      if(!nextNode){agent.unreachable=true;return}
+      const route=this.findRoute(nextNode,agent.destination,agent.profile);
       if(route){agent.route=route;agent.edgeIndex=0;agent.edgeProgress=0}
       else{agent.unreachable=true}
     });
@@ -179,8 +222,9 @@ export class PedestrianSimulationEngine {
   }
 
   spawnAgent() {
-    const origins=["A","A","F","B"];
-    const destinations=["E","G","D","E"];
+    const origins=this.originNodes.filter(id=>this.nodes[id]);
+    const destinations=this.destinationNodes.filter(id=>this.nodes[id]);
+    if(!origins.length||!destinations.length){this.status="ERROR";return}
     const origin=origins[Math.floor(this.random()*origins.length)];
     const destination=destinations[Math.floor(this.random()*destinations.length)];
     const profile=this.profileMix();
@@ -193,7 +237,7 @@ export class PedestrianSimulationEngine {
   }
 
   reset() {
-    this.status="READY";this.time=0;this.agents=[];this.occupancy={};this.series=[];this.nextId=1;this.arrivalRemainder=0;this.random=mulberry32(20261219);this.setLayout(this.layout);
+    this.status="READY";this.time=0;this.agents=[];this.occupancy={};this.series=[];this.nextId=1;this.arrivalRemainder=0;this.peakQueue=0;this.peakCongestion=0;this.peakBottlenecks.clear();this.random=mulberry32(this.seed);this.setLayout(this.layout);
     for(let i=0;i<this.startingPopulation;i++)this.spawnAgent();
   }
 
@@ -202,7 +246,7 @@ export class PedestrianSimulationEngine {
   step(delta=1){if(this.status==="COMPLETED"||this.status==="ERROR")return;if(this.status==="READY")this.status="PAUSED";this.tick(delta,true)}
 
   private getEdge(a:string,b:string) {
-    return graphEdges.find(e=>(e.from===a&&e.to===b)||(e.from===b&&e.to===a));
+    return this.edges.find(e=>(e.from===a&&e.to===b)||(e.from===b&&e.to===a));
   }
 
   tick(delta:number,allowPaused=false) {
@@ -210,10 +254,11 @@ export class PedestrianSimulationEngine {
     if(this.status==="READY")this.status="RUNNING";
     if(this.status==="COMPLETED"||this.status==="ERROR")return;
     this.time+=delta;
-    this.arrivalRemainder+=this.arrivalRate/3600*delta;
+    this.arrivalRemainder+=this.arrivalRate/60*delta;
     while(this.arrivalRemainder>=1){this.spawnAgent();this.arrivalRemainder-=1}
 
     for(const key of Object.keys(this.occupancy))this.occupancy[key]=0;
+    const edgeAgents:Record<string,Agent[]>={};
     for(const agent of this.agents){
       if(agent.completed||agent.unreachable)continue;
       agent.travelTime+=delta;
@@ -224,6 +269,13 @@ export class PedestrianSimulationEngine {
       const key=edgeKey(from,to);
       if(this.blockedEdges.has(key)){agent.unreachable=true;continue}
       this.occupancy[key]=(this.occupancy[key]||0)+1;
+      (edgeAgents[key] ||= []).push(agent);
+    }
+    const admissionSlots:Record<string,Set<number>>={};
+    for(const [key,agents] of Object.entries(edgeAgents)){
+      agents.sort((a,b)=>b.edgeProgress-a.edgeProgress||a.id-b.id);
+      const edge=this.edges.find(item=>edgeKey(item.from,item.to)===key);
+      admissionSlots[key]=new Set(agents.slice(0,edge?.capacity||0).map(agent=>agent.id));
     }
 
     for(const agent of this.agents){
@@ -236,7 +288,7 @@ export class PedestrianSimulationEngine {
       let crossingWait=0;
       if(this.weather==="FOG"&&edge.crossing)crossingWait=4;
       if(this.weather==="COLD"&&edge.crossing)crossingWait=2;
-      if(ratio>=1){
+      if(ratio>=1&&!admissionSlots[key]?.has(agent.id)){
         agent.waitingTime+=delta;agent.queued=true;
       }else{
         agent.queued=false;
@@ -248,16 +300,17 @@ export class PedestrianSimulationEngine {
       }
     }
 
-    let maxQueue=0,maxCongestion=0,bottlenecks:string[]=[];
-    for(const edge of graphEdges){
+    let maxCongestion=0;
+    for(const edge of this.edges){
       const count=this.occupancy[edgeKey(edge.from,edge.to)]||0;
-      maxQueue=Math.max(maxQueue,count>=edge.capacity?count-edge.capacity:0);
       maxCongestion=Math.max(maxCongestion,count/edge.capacity);
-      if(count/edge.capacity>.75)bottlenecks.push(`${edge.from}-${edge.to}`);
+      if(count/edge.capacity>.75)this.peakBottlenecks.add(`${edge.from}-${edge.to}`);
     }
-    const level=maxCongestion>=1?"CRITICAL":maxCongestion>=.75?"HIGH":maxCongestion>=.45?"MODERATE":"LOW";
+    const currentQueue=this.agents.filter(agent=>agent.queued).length;
+    this.peakQueue=Math.max(this.peakQueue,currentQueue);
+    this.peakCongestion=Math.max(this.peakCongestion,maxCongestion);
     const active=this.agents.filter(a=>!a.completed&&!a.unreachable).length;
-    if(this.time%10<delta)this.series.push({time:Math.floor(this.time),completed:this.snapshot().completed,active,queue:maxQueue,congestion:level==="CRITICAL"?100:level==="HIGH"?75:level==="MODERATE"?45:15});
+    if(this.time%10<delta)this.series.push({time:Math.floor(this.time),completed:this.snapshot().completed,active,queue:currentQueue,congestion:Math.min(100,Math.round(maxCongestion*100))});
     if(this.time>=this.duration){this.status="COMPLETED"}
   }
 
@@ -265,21 +318,24 @@ export class PedestrianSimulationEngine {
     const completed=this.agents.filter(a=>a.completed);
     const unreachable=this.agents.filter(a=>a.unreachable);
     const average=(values:number[])=>values.length?values.reduce((s,v)=>s+v,0)/values.length:0;
-    const maxQueue=Math.max(0,...this.series.map(s=>s.queue));
-    const maxCongestion=Math.max(0,...this.series.map(s=>s.congestion));
+    const maxQueue=this.peakQueue;
+    const maxCongestion=this.peakCongestion;
     const timeBin=Math.max(1,Math.floor(this.time/60));
     let maxEdgeRatio=0,bottlenecks:string[]=[];
-    graphEdges.forEach(edge=>{const c=this.occupancy[edgeKey(edge.from,edge.to)]||0;const r=c/edge.capacity;if(r>maxEdgeRatio)maxEdgeRatio=r;if(r>.75)bottlenecks.push(`${edge.from}-${edge.to}`)});
+    this.edges.forEach(edge=>{const c=this.occupancy[edgeKey(edge.from,edge.to)]||0;const r=c/edge.capacity;if(r>maxEdgeRatio)maxEdgeRatio=r;if(r>.75)bottlenecks.push(`${edge.from}-${edge.to}`)});
     const congestionLevel=maxEdgeRatio>=1?"CRITICAL":maxEdgeRatio>=.75?"HIGH":maxEdgeRatio>=.45?"MODERATE":"LOW";
     const accessibilityFailures=unreachable.filter(a=>a.profile==="WHEELCHAIR"||a.profile==="STROLLER"||a.profile==="LOW_VISION").length;
     return {
-      status:this.status,time:this.time,duration:this.duration,agents:this.agents.map(a=>({...a})),occupancy:{...this.occupancy},generated:this.agents.length,
+      status:this.status,time:this.time,duration:this.duration,agents:this.agents.map(a=>({...a})),occupancy:{...this.occupancy},
+      nodes:Object.fromEntries(Object.entries(this.nodes).map(([id,pos])=>[id,[...pos] as [number,number,number]])),
+      edges:this.edges.map(edge=>({...edge})),generated:this.agents.length,
       completed:completed.length,unreachable:unreachable.length,
       averageTravelTime:average(completed.map(a=>a.travelTime)),averageWaitingTime:average(this.agents.map(a=>a.waitingTime)),
       maxQueue,maxCongestion:congestionLevel==="CRITICAL"?100:maxCongestion,
-      throughput:completed.length/timeBin,bottlenecks,congestionLevel,accessibilityFailures,
+      throughput:completed.length/timeBin,bottlenecks:[...this.peakBottlenecks],congestionLevel,accessibilityFailures,
       series:this.series.map(p=>({...p})),
       diagnostic:unreachable.length?"One or more agents are unreachable under the current accessibility and construction constraints.":"",
+      configuration:{seed:this.seed,arrivalRate:this.arrivalRate,duration:this.duration,startingPopulation:this.startingPopulation,weather:this.weather,layout:this.layout},
     };
   }
 }
