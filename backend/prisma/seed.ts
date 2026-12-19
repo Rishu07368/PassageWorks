@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { createDemoSnapshot } from "../src/corridorState";
 
 const prisma = new PrismaClient();
 
@@ -48,6 +49,24 @@ async function main() {
         endTime: new Date("2027-02-28T20:00:00+05:30"),
         accessibilityImpact: "Narrow accessible alternate required"
       }
+    });
+  }
+  if (!(await prisma.project.findUnique({ where:{id:project.id}, select:{activePublishedVersionId:true} }))?.activePublishedVersionId) {
+    const snapshot = createDemoSnapshot();
+    await prisma.$transaction(async tx => {
+      const version = await tx.projectVersion.create({
+        data:{
+          projectId:project!.id,
+          versionNumber:1,
+          snapshotJson:JSON.stringify(snapshot),
+          summary:"Initial published demonstration corridor",
+          committedById:engineer.id,
+        }
+      });
+      await tx.project.update({where:{id:project!.id},data:{activePublishedVersionId:version.id}});
+      await tx.projectActivity.create({
+        data:{projectId:project!.id,actorId:engineer.id,action:"PUBLISHED",summary:"Initial corridor version 1 published"}
+      });
     });
   }
 

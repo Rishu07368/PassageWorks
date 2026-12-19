@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { Pause, Play, RotateCcw, StepForward, AlertTriangle } from "lucide-react";
-import { PedestrianSimulationEngine, graphNodes, edgeKey, graphEdges } from "./simulationEngine";
+import { PedestrianSimulationEngine, edgeKey } from "./simulationEngine";
 import type { Layout, SimulationSnapshot, Weather } from "./simulationEngine";
+import { api } from "../../services/api";
 
 type Props = {
+  projectId: string;
   projectName: string;
-  onPersist: (snapshot: SimulationSnapshot, layout: Layout, weather: Weather) => Promise<void>;
+  initialWeather?: Weather;
+  onPersist: (snapshot: SimulationSnapshot, layout: Layout, weather: Weather, publishedVersionId:string) => Promise<void>;
 };
 
 const profileColors:Record<string,string> = {
@@ -16,12 +19,12 @@ const profileColors:Record<string,string> = {
 
 function AgentModel({snapshot}:{snapshot:SimulationSnapshot}) {
   const coords:Record<string,[number,number,number]> = {};
-  graphNodes.A && Object.entries(graphNodes).forEach(([node,p])=>coords[node]=p);
+  Object.entries(snapshot.nodes).forEach(([node,p])=>coords[node]=p);
   return <>{snapshot.agents.filter(a=>!a.completed&&!a.unreachable).slice(0,80).map(agent=>{
     if(agent.edgeIndex>=agent.route.length-1)return null;
     const from=agent.route[agent.edgeIndex],to=agent.route[agent.edgeIndex+1];
     const start=coords[from],end=coords[to];
-    const edge=graphEdges.find(e=>(e.from===from&&e.to===to)||(e.from===to&&e.to===from));
+    const edge=snapshot.edges.find(e=>(e.from===from&&e.to===to)||(e.from===to&&e.to===from));
     if(!start||!end||!edge)return null;
     const progress=Math.min(1,agent.edgeProgress/edge.distance);
     const position:[number,number,number]=[
@@ -44,41 +47,70 @@ function Simulation3D({snapshot,layout,weather}:{snapshot:SimulationSnapshot;lay
     {weather==="FOG"&&<fog attach="fog" args={["#cbd5d8",7,18]}/>}
     <mesh position={[0,-.05,0]} receiveShadow rotation={[0,0,0]}><boxGeometry args={[12,.12,8]}/><meshStandardMaterial color="#3e5058"/></mesh>
     <mesh position={[0,.05,-3.2]} receiveShadow><boxGeometry args={[12,.14,1.2]}/><meshStandardMaterial color="#e9ece9"/></mesh>
-    {graphEdges.map(edge=>{
-      const a=graphNodes[edge.from],b=graphNodes[edge.to];
+    {snapshot.edges.map(edge=>{
+      const a=snapshot.nodes[edge.from],b=snapshot.nodes[edge.to];
+      if(!a||!b)return null;
       const dx=b[0]-a[0],dz=b[2]-a[2],length=Math.sqrt(dx*dx+dz*dz);
-      const closed=edgeKey(edge.from,edge.to)==="C-D";
-      return <mesh key={edgeKey(edge.from,edge.to)} position={[(a[0]+b[0])/2,.08,(a[2]+b[2])/2]} rotation={[0,-Math.atan2(dx,dz),0]}><boxGeometry args={[.9,.06,length]}/><meshStandardMaterial color={closed&&layout==="EXISTING"?"#d8a72f":"#9ec0c8"} transparent={closed&&layout==="EXISTING"} opacity={closed&&layout==="EXISTING"?.85:1}/></mesh>;
+      const blocked=edge.status==="BLOCKED";
+      const restricted=edge.status==="RESTRICTED";
+      const position:[number,number,number]=[(a[0]+b[0])/2,.08,(a[2]+b[2])/2];
+      const rotation:[number,number,number]=[0,-Math.atan2(dx,dz),0];
+      const pathWidth=Math.max(.35,Math.min(1.2,(edge.width||1)/2.5));
+      return <group key={edgeKey(edge.from,edge.to)}>
+        <mesh position={position} rotation={rotation}><boxGeometry args={[pathWidth,.06,length]}/><meshStandardMaterial color={blocked?"#c83f58":restricted?"#c47a1b":edge.id==="D-G"&&layout==="PROPOSED"?"#5daebd":"#9ec0c8"} transparent={blocked} opacity={blocked?.75:1}/></mesh>
+        {blocked&&<mesh position={[position[0],.48,position[2]]} rotation={rotation}><boxGeometry args={[pathWidth+.25,.75,.12]}/><meshStandardMaterial color="#d5a62a"/></mesh>}
+      </group>;
     })}
-    {layout!=="EXISTING"&&<mesh position={[1.3,.18,-.3]}><boxGeometry args={[2.8,.24,.7]}/><meshStandardMaterial color="#62b5c9"/></mesh>}
-    {layout==="EXISTING"&&<>
-      <mesh position={[-.2,.55,-1.4]}><boxGeometry args={[.9,.6,.12]}/><meshStandardMaterial color="#d5a62a"/></mesh>
-      <mesh position={[.2,.55,-1.4]}><boxGeometry args={[.9,.6,.12]}/><meshStandardMaterial color="#d5a62a"/></mesh>
-    </>}
-    {Object.entries(graphNodes).map(([key,p])=><mesh key={key} position={[p[0],.28,p[2]]}><cylinderGeometry args={[.08,.08,.45,8]}/><meshStandardMaterial color="#17384d"/></mesh>)}
+    {Object.entries(snapshot.nodes).map(([key,p])=><mesh key={key} position={[p[0],.28,p[2]]}><cylinderGeometry args={[.08,.08,.45,8]}/><meshStandardMaterial color="#17384d"/></mesh>)}
     <AgentModel snapshot={snapshot}/>
     <OrbitControls enablePan zoomSpeed={.7}/>
   </Canvas>;
 }
 
-export default function PedestrianSimulation({projectName,onPersist}:Props) {
-  const [arrival,setArrival]=useState(350);
+export default function PedestrianSimulation({projectId,projectName,initialWeather="NORMAL",onPersist}:Props) {
+  const [arrival,setArrival]=useState(6);
   const [duration,setDuration]=useState(600);
   const [population,setPopulation]=useState(40);
-  const [weather,setWeather]=useState<Weather>("NORMAL");
+  const [weather,setWeather]=useState<Weather>(initialWeather);
   const [layout,setLayout]=useState<Layout>("EXISTING");
   const [speed,setSpeed]=useState(1);
   const [snapshot,setSnapshot]=useState<SimulationSnapshot|null>(null);
+  const [loadError,setLoadError]=useState("");
+  const [comparison,setComparison]=useState<SimulationSnapshot[]|null>(null);
+  const [comparing,setComparing]=useState(false);
   const engineRef=useRef<PedestrianSimulationEngine|null>(null);
+  const networkRef=useRef<{nodes:Record<string,[number,number,number]>;edges:Array<{id:string;from:string;to:string;distance:number;width:number|null;capacity:number;crossing:boolean;stepFree:boolean|null;ramp:boolean|null;lighting:number|null;status:"OPEN"|"RESTRICTED"|"BLOCKED"}>;origins:string[];destinations:string[]}|null>(null);
   const frameRef=useRef<number|null>(null);
   const lastRef=useRef<number>(0);
+  const lastRenderRef=useRef<number>(0);
   const persistedRef=useRef(false);
+  const publishedVersionRef=useRef("");
+  const persistRef=useRef(onPersist);
+  persistRef.current=onPersist;
 
-  function createEngine(){
-    const engine=new PedestrianSimulationEngine({duration,arrivalRate:arrival,weather,layout,startingPopulation:population,seed:20261219});
-    engine.reset();engineRef.current=engine;setSnapshot(engine.snapshot());
+  function createEngine(network:{nodes:Record<string,[number,number,number]>;edges:Array<{id:string;from:string;to:string;distance:number;width:number|null;capacity:number;crossing:boolean;stepFree:boolean|null;ramp:boolean|null;lighting:number|null;status:"OPEN"|"RESTRICTED"|"BLOCKED"}>;origins:string[];destinations:string[]}){
+    const engine=new PedestrianSimulationEngine({duration,arrivalRate:arrival,weather,layout,startingPopulation:population,seed:20261219,network});
+    engine.reset();engineRef.current=engine;lastRenderRef.current=0;setSnapshot(engine.snapshot());
   }
-  useEffect(()=>{createEngine()},[]);
+  useEffect(()=>{
+    let active=true;
+    api.publicCorridor(projectId).then((response:any)=>{
+      if(!active)return;
+      const nodes=Object.fromEntries(response.snapshot.nodes.map((node:any)=>[node.id,[node.x,0,node.z] as [number,number,number]]));
+      const edges=response.snapshot.edges.map((edge:any)=>({
+        id:edge.id,from:edge.from,to:edge.to,distance:edge.distance,width:edge.width,
+        capacity:edge.capacity,crossing:edge.crossing!=="NONE",stepFree:edge.stepFree,ramp:edge.ramp,
+        lighting:edge.lighting==="GOOD"?1:edge.lighting==="POOR"?.35:null,status:edge.status,
+      }));
+      const origins=response.snapshot.nodes.filter((node:any)=>node.kind==="ENTRANCE").map((node:any)=>node.id);
+      const destinations=response.snapshot.nodes.filter((node:any)=>node.kind==="DESTINATION"||node.kind==="CROSSING").map((node:any)=>node.id);
+      networkRef.current={nodes,edges,origins,destinations};
+      createEngine(networkRef.current);
+      publishedVersionRef.current=response.version.id;
+      if(["NORMAL","FOG","COLD"].includes(response.snapshot.weatherScenario))setWeather(response.snapshot.weatherScenario);
+    }).catch((error:any)=>{if(active)setLoadError(`Published simulation corridor unavailable: ${error.message}`)});
+    return()=>{active=false};
+  },[projectId]);
   useEffect(()=>()=>{if(frameRef.current!==null)cancelAnimationFrame(frameRef.current)},[]);
 
   useEffect(()=>{
@@ -99,38 +131,63 @@ export default function PedestrianSimulation({projectName,onPersist}:Props) {
       const elapsed=Math.min(.25,(now-lastRef.current)/1000);lastRef.current=now;
       if(engine.status==="RUNNING"){
         engine.tick(elapsed*speed);
-        setSnapshot(engine.snapshot());
         const snapshot=engine.snapshot();
-        if(snapshot.status==="COMPLETED"&&!persistedRef.current){
+        const completed=snapshot.status==="COMPLETED";
+        if(now-lastRenderRef.current>=100||completed){
+          setSnapshot(snapshot);
+          lastRenderRef.current=now;
+        }
+        if(completed&&!persistedRef.current){
           persistedRef.current=true;
-          onPersist(engine.snapshot(),layout,weather).catch(()=>undefined);
+          void persistRef.current(engine.snapshot(),layout,weather,publishedVersionRef.current).catch(error=>setLoadError(`Could not save simulation: ${error.message}`));
         }
       }
       frameRef.current=requestAnimationFrame(frame);
     }
     frameRef.current=requestAnimationFrame(frame);
     return ()=>{if(frameRef.current!==null)cancelAnimationFrame(frameRef.current);frameRef.current=null;lastRef.current=0};
-  },[speed,layout,weather,onPersist]);
+  },[speed,layout,weather]);
 
-  function play(){if(!engineRef.current)createEngine();const engine=engineRef.current!;if(engine.status==="COMPLETED")engine.reset();persistedRef.current=false;engine.play();setSnapshot(engine.snapshot())}
+  function play(){const engine=engineRef.current;if(!engine)return;if(engine.status==="COMPLETED")engine.reset();persistedRef.current=false;lastRenderRef.current=0;engine.play();setSnapshot(engine.snapshot())}
   function pause(){engineRef.current?.pause();setSnapshot(engineRef.current?.snapshot()||null)}
-  function reset(){persistedRef.current=false;if(engineRef.current){engineRef.current.duration=duration;engineRef.current.arrivalRate=arrival;engineRef.current.weather=weather;engineRef.current.layout=layout;engineRef.current.startingPopulation=population;engineRef.current.reset();setSnapshot(engineRef.current.snapshot())}}
+  function reset(){persistedRef.current=false;lastRenderRef.current=0;if(engineRef.current){engineRef.current.duration=duration;engineRef.current.arrivalRate=arrival;engineRef.current.weather=weather;engineRef.current.layout=layout;engineRef.current.startingPopulation=population;engineRef.current.reset();setSnapshot(engineRef.current.snapshot())}}
   function step(){const engine=engineRef.current;if(!engine)return;engine.step(1);setSnapshot(engine.snapshot())}
+  async function compareLayouts(){
+    const network=networkRef.current;
+    if(!network)return;
+    setComparing(true);setLoadError("");setComparison(null);
+    try{
+      const results:SimulationSnapshot[]=[];
+      for(const scenarioLayout of ["EXISTING","PROPOSED","ALTERNATIVE"] as const){
+        const engine=new PedestrianSimulationEngine({duration,arrivalRate:arrival,weather,layout:scenarioLayout,startingPopulation:population,seed:20261219,network});
+        engine.reset();
+        while(engine.status!=="COMPLETED"&&engine.status!=="ERROR")engine.tick(1);
+        const result=engine.snapshot();
+        await persistRef.current(result,scenarioLayout,weather,publishedVersionRef.current);
+        results.push(result);
+      }
+      setComparison(results);
+    }catch(error){setLoadError(`Could not complete layout comparison: ${error instanceof Error?error.message:String(error)}`)}
+    finally{setComparing(false)}
+  }
 
   const s=snapshot;
+  if(loadError)return <div className="panel inline-error">{loadError}</div>;
+  if(!s)return <div className="panel empty-state">Loading the active published corridor…</div>;
   return <div className="sim-control-room">
     <div className="sim-room-header"><div><span className="eyebrow">PEDESTRIAN FLOW SIMULATION</span><h2>{projectName}</h2></div><div className={`sim-status ${s?.status.toLowerCase()}`}>{s?.status||"READY"} <b>{s?`${Math.floor(s.time)}s / ${s.duration}s`: "0 / 0"}</b></div></div>
     <div className="sim-workspace">
-      <div className="sim-canvas"><Simulation3D snapshot={s||engineRef.current?.snapshot()||{agents:[],occupancy:{},series:[]} as any} layout={layout} weather={weather}/></div>
+      <div className="sim-canvas"><Simulation3D snapshot={s} layout={layout} weather={weather}/></div>
       <aside className="sim-controls">
         <h3>Controls</h3>
         <div className="playback"><button onClick={play}><Play size={15}/>Play</button><button onClick={pause}><Pause size={15}/>Pause</button><button onClick={step}><StepForward size={15}/>Step</button><button onClick={reset}><RotateCcw size={15}/>Reset</button></div>
         <label>Playback speed<select value={speed} onChange={e=>setSpeed(Number(e.target.value))}><option value={1}>1x</option><option value={2}>2x</option><option value={4}>4x</option></select></label>
         <label>Starting population: {population}<input type="range" min={10} max={80} value={population} disabled={s?.status==="RUNNING"} onChange={e=>setPopulation(Number(e.target.value))}/></label>
-        <label>Arrival rate: {arrival}/hr<input type="range" min={60} max={900} step={10} value={arrival} onChange={e=>setArrival(Number(e.target.value))}/></label>
+        <label>Arrival rate: {arrival} pedestrians/min<input type="range" min={0} max={30} step={1} value={arrival} onChange={e=>setArrival(Number(e.target.value))}/></label>
         <label>Duration: {duration}s<select value={duration} onChange={e=>setDuration(Number(e.target.value))}><option value={300}>5 minutes</option><option value={600}>10 minutes</option><option value={1200}>20 minutes</option></select></label>
         <label>Weather<select value={weather} onChange={e=>setWeather(e.target.value as Weather)}><option value="NORMAL">Normal winter</option><option value="FOG">Dense fog</option><option value="COLD">Cold morning</option></select></label>
         <label>Construction layout<select value={layout} onChange={e=>setLayout(e.target.value as Layout)}><option value="EXISTING">A. Existing layout</option><option value="PROPOSED">B. Proposed walkway</option><option value="ALTERNATIVE">C. Alternative route</option></select></label>
+        <button className="secondary full" onClick={()=>void compareLayouts()} disabled={comparing||s?.status==="RUNNING"}>{comparing?"Comparing layouts…":"Compare all three layouts"}</button>
         {s?.diagnostic&&<div className="inline-error"><AlertTriangle size={15}/>{s.diagnostic}</div>}
       </aside>
     </div>
@@ -145,5 +202,6 @@ export default function PedestrianSimulation({projectName,onPersist}:Props) {
         return <g key={i}><circle cx={x} cy={y1} r="2" fill="#168ba5"/><circle cx={x} cy={y2} r="2" fill="#d39a32"/></g>
       })}</svg>:<div className="empty-state">Metrics begin after the simulation advances.</div>}</div>
     </div>
+    {comparison&&<div className="sim-chart"><h3>Deterministic layout comparison · simulated · same seed and demand</h3><div className="table">{comparison.map(result=><div className="table-row" key={result.configuration.layout}><b>{result.configuration.layout}</b><span>{result.completed} processed</span><span>{result.averageTravelTime.toFixed(1)} s average</span><span>{result.congestionLevel} congestion</span><span>{result.maxQueue} max queue</span><span>{result.accessibilityFailures} access failures</span></div>)}</div></div>}
   </div>;
 }
