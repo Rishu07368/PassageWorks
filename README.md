@@ -4,8 +4,6 @@ A complete local prototype for winter-aware pedestrian routing and construction-
 
 ## Development demo accounts
 
-All accounts use the development-only password: `PassageWorks!2026`
-
 - Admin: `admin@passageworks.demo`
 - Engineer: `engineer@passageworks.demo`
 - Pedestrian: `pedestrian@passageworks.demo`
@@ -23,6 +21,30 @@ npm run dev
 - Health: http://localhost:4000/api/health
 
 The corridor is fictional and synthetic. It is not a surveyed real-world network.
+
+## AI Tools & AI-Assisted Development
+
+PassageWorks was developed with the assistance of AI-powered coding and creative-production tools. These tools supported software development, debugging, documentation, and the preparation of presentation and demonstration materials.
+
+### AI-Assisted Software Development
+
+- **GitHub Copilot:** Assisted with code completion, development suggestions, debugging, and improving implementation productivity.
+- **Visual Studio Code AI Agent:** Supported codebase analysis, implementation and refinement of application features, troubleshooting, frontend-backend integration, and development workflows.
+
+### AI-Assisted Audio and Visual Production
+
+- **ElevenLabs:** Used for AI-assisted audio production, including voiceovers and audio content for project demonstrations and presentation materials.
+- **Canva AI:** Used for AI-assisted visual design and creative presentation materials, including graphics and video assets where applicable.
+
+### How AI Contributed
+
+AI tools helped accelerate development, reduce repetitive tasks, support debugging, improve documentation, and prepare creative materials for communicating the project.
+
+All AI-generated suggestions and assets were reviewed and incorporated by the developer as appropriate. Project architecture, implementation decisions, integration, testing, deployment, and final validation remained the developer's responsibility.
+
+### AI Usage Disclosure
+
+AI tools were used as development and creative-production assistants. They should not be confused with the technologies or AWS services that power the deployed application. GitHub Copilot, Visual Studio Code Agent, ElevenLabs, and Canva AI are not represented as runtime dependencies or integrated application services.
 
 ## AWS readiness
 
