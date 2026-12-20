@@ -7,14 +7,16 @@ import { z } from "zod";
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { CorridorSnapshot, createDemoSnapshot, recomputeEdgeFromZones, validateCorridorSnapshot } from "./corridorState";
+import { ReportStorage } from "./services/reportStorage";
 
 const app = express();
 const prisma = new PrismaClient();
+const reportStorage = new ReportStorage();
 const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || "passageworks-development-secret";
 
 app.use(cors({ origin:process.env.WEB_ORIGIN || "http://localhost:5173", credentials:true }));
-app.use(express.json());
+app.use(express.json({ limit: "12mb" }));
 
 type Role = "PEDESTRIAN" | "ENGINEER" | "ADMIN";
 type AuthRequest = express.Request & { user?: { id: string; role: Role } };
@@ -41,9 +43,15 @@ function auth(requiredRoles?: Role[]) {
 app.get("/api/health", async (_req,res)=>{
   try{
     await prisma.$queryRaw`SELECT 1`;
-    res.json({status:"ok",database:"connected",aws:"not configured"});
+    res.json({
+      status:"ok",
+      database:"connected",
+      aws:reportStorage.status==="AWS_S3_CONFIGURED"?"configured":"not configured",
+      reportStorage:reportStorage.status,
+      awsStatus:reportStorage.status==="AWS_S3_CONFIGURED"?"adapter configured; no live S3 connectivity check performed":"not configured",
+    });
   }catch{
-    res.status(503).json({status:"error",database:"unavailable",aws:"not configured"});
+    res.status(503).json({status:"error",database:"unavailable",aws:"not configured",reportStorage:"unknown"});
   }
 });
 app.post("/api/auth/logout", (_req,res) => {
@@ -410,6 +418,28 @@ app.post("/api/reports", async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error:"Invalid pedestrian report", details:parsed.error.flatten() });
   const report = await prisma.pedestrianReport.create({ data:{ ...parsed.data, verificationStatus:"PENDING" } });
   res.status(201).json(report);
+});
+
+app.post("/api/reports/export", auth(["ENGINEER","ADMIN"]), async (req:AuthRequest,res)=>{
+  const schema=z.object({
+    projectId:z.string().min(1),
+    fileName:z.string().regex(/^[A-Za-z0-9._-]+\.pdf$/).max(120),
+    pdfBase64:z.string().min(100).max(16000000),
+  });
+  const parsed=schema.safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Invalid report export",details:parsed.error.flatten()});
+  if(!await canAccessProject(parsed.data.projectId,req.user!))return res.status(404).json({error:"Project not found"});
+  try{
+    const content=Buffer.from(parsed.data.pdfBase64,"base64");
+    if(content.length<100||content.subarray(0,4).toString("ascii")!=="%PDF")return res.status(400).json({error:"The uploaded export is not a PDF"});
+    const stored=await reportStorage.store(parsed.data.fileName,content);
+    await prisma.projectActivity.create({
+      data:{projectId:parsed.data.projectId,actorId:req.user!.id,action:"REPORT_EXPORTED",summary:`Engineering report exported to ${stored.storage==="AWS_S3_CONFIGURED"? "configured S3 storage":"local report storage"}`}
+    });
+    res.status(201).json(stored);
+  }catch(error){
+    res.status(500).json({error:"Report storage failed",detail:error instanceof Error?error.message:undefined});
+  }
 });
 
 app.get("/api/projects", auth(["ENGINEER","ADMIN"]), async (req:AuthRequest,res) => {

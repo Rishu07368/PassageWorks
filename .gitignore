@@ -8,4 +8,5 @@ backend/.env
 *.sqlite
 *.sqlite3
 *.tsbuildinfo
+backend/storage/
 .DS_Store

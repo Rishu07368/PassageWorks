@@ -26,4 +26,9 @@ The corridor is fictional and synthetic. It is not a surveyed real-world network
 
 ## AWS readiness
 
-The application reports AWS status only as `not configured`. Optional AWS configuration is not implemented as a live integration. Authentication can later be replaced with Cognito, the Express API hosted behind API Gateway/Lambda, and reports stored in S3.
+PDF exports use local storage at `backend/storage/reports/` by default. An optional S3 adapter is enabled only when `AWS_REGION` and `AWS_S3_REPORT_BUCKET` are supplied. AWS credentials are resolved from the runtime environment or IAM role and must never be committed. The health endpoint reports configuration and storage mode truthfully; it does not claim live S3 connectivity without an upload.
+
+AWS migration targets:
+- Replace local JWT/cookie authentication with Cognito-compatible issuer/audience verification.
+- Host Express behind API Gateway and Lambda or ECS.
+- Keep Prisma/SQLite for local development; use a managed relational database for deployment.
