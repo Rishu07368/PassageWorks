@@ -13,7 +13,20 @@ const app = express();
 const prisma = new PrismaClient();
 const reportStorage = new ReportStorage();
 const PORT = Number(process.env.PORT || 4000);
-const JWT_SECRET = process.env.JWT_SECRET || "passageworks-development-secret";
+const isProduction = process.env.NODE_ENV === "production";
+const configuredJwtSecret = process.env.JWT_SECRET;
+
+if (
+  isProduction &&
+  (!configuredJwtSecret || configuredJwtSecret.length < 32)
+) {
+  throw new Error(
+    "Production requires a JWT_SECRET of at least 32 characters."
+  );
+}
+
+const JWT_SECRET =
+  configuredJwtSecret || "passageworks-development-secret";
 
 app.use(cors({ origin:process.env.WEB_ORIGIN || "http://localhost:5173", credentials:true }));
 app.use(express.json({ limit: "12mb" }));
