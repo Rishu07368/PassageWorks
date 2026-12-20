@@ -15,6 +15,7 @@ Base URL in development: `http://localhost:4000`. JSON requests use the HttpOnly
 | GET | `/api/routes` | Public | Calculate winter/profile-aware routes from published graph |
 | GET | `/api/weather` | Public | Open-Meteo forecast or labelled local scenario fallback |
 | POST | `/api/reports` | Public | Submit a pending report, anonymously if needed |
+| POST | `/api/reports/export` | Engineer/Admin | Store a validated PDF export locally or in configured S3 |
 | GET/POST | `/api/projects` | Engineer/Admin | List accessible projects or create a project with an initial version |
 | GET/PUT | `/api/projects/:id` | Owning Engineer/Admin | Read or update project metadata |
 | GET/PUT | `/api/projects/:id/draft` | Owning Engineer/Admin | Read or save private corridor draft |

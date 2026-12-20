@@ -29,6 +29,7 @@ export const api = {
   routes: (params: URLSearchParams) => request(`/api/routes?${params}`),
   weather: (scenario: string) => request(`/api/weather?scenario=${scenario}`),
   report: (data: any) => request("/api/reports", { method: "POST", body: JSON.stringify(data) }),
+  exportReport: (data:{projectId:string;fileName:string;pdfBase64:string}) => request("/api/reports/export",{method:"POST",body:JSON.stringify(data)}),
   projects: () => request("/api/projects"),
   project: (id: string) => request(`/api/projects/${id}`),
   draft: (id:string) => request(`/api/projects/${id}/draft`),

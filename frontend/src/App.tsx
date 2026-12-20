@@ -3,7 +3,7 @@ import { Link, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import {
   Accessibility, Activity, AlertTriangle, BarChart3, Building2, ChevronRight,
   CloudFog, Construction, FileDown, LayoutDashboard, LogIn, LogOut,
-  MapPin, Plus, Settings, Snowflake, Sun, X
+  ArrowRight, Route as RouteIcon, ShieldCheck, MapPin, Plus, Settings, Snowflake, Sun, X
 } from "lucide-react";
 import { api } from "./services/api";
 import type { Layout, SimulationSnapshot, Weather } from "./features/simulation/simulationEngine";
@@ -29,14 +29,90 @@ function useAuth() {
 }
 
 function Header({user,logout}:{user:User|null;logout:()=>void}) {
+  const navigate=useNavigate();
   return <header className="topbar">
     <Link className="brand" to="/"><span className="brand-mark"><Snowflake size={18}/></span><span>PASSAGEWORKS <b>WINTER</b></span></Link>
     <nav>
-      <Link to="/">Pedestrian planner</Link>
+      <Link to="/pedestrian">Pedestrian planner</Link>
       {(user?.role==="ENGINEER"||user?.role==="ADMIN")&&<Link to="/engineer">Engineer workspace</Link>}
-      {user?<button className="account-button" onClick={()=>void logout()}><LogOut size={15}/>{user.name}</button>:<Link className="account-button" to="/login"><LogIn size={15}/>Sign in</Link>}
+      {user?<button className="account-button" onClick={()=>{logout();navigate("/")}}><LogOut size={15}/>{user.name}</button>:<Link className="account-button" to="/login"><LogIn size={15}/>Sign in</Link>}
     </nav>
   </header>;
+}
+
+function LandingPage({user}:{user:User|null}) {
+  const [project,setProject]=useState<any>(null);
+  const [corridor,setCorridor]=useState<any>(null);
+  const [weather,setWeather]=useState<any>(null);
+
+  useEffect(()=>{
+    api.publicProjects().then(async(items:any[])=>{
+      if(!items.length)return;
+      setProject(items[0]);
+      const published=await api.publicCorridor(items[0].id);
+      setCorridor(published);
+      setWeather(await api.weather(published.snapshot.weatherScenario).catch(()=>null));
+    }).catch(()=>{});
+  },[]);
+
+  const openZones=corridor?.snapshot?.zones?.filter((zone:any)=>zone.status==="ACTIVE").length||0;
+  const blockedEdges=corridor?.snapshot?.edges?.filter((edge:any)=>edge.status==="BLOCKED").length||0;
+  const nodes=corridor?.snapshot?.nodes||[];
+
+  return <main className="landing-page">
+    <section className="landing-hero">
+      <div className="landing-copy">
+        <div className="landing-kicker"><span/> WINTER MOBILITY INFRASTRUCTURE</div>
+        <h1>Engineering safer pedestrian movement through winter.</h1>
+        <p>Connect construction states, winter-aware route planning and accessibility analysis in one operational corridor workspace.</p>
+        <div className="landing-actions">
+          <Link className="landing-primary" to="/pedestrian"><RouteIcon size={18}/> Explore as Pedestrian <ArrowRight size={17}/></Link>
+          <Link className="landing-secondary" to={user?(user.role==="PEDESTRIAN"?"/login":"/engineer"):"/login"}><ShieldCheck size={18}/> Engineer Workspace</Link>
+        </div>
+      </div>
+      <div className="landing-network" aria-label="Live published corridor network preview">
+        <div className="network-toolbar"><div><span className="status-light"/>PUBLISHED NETWORK</div><b>{corridor?.version?.number ? `V${corridor.version.number}` : "Loading"}</b></div>
+        <svg viewBox="0 0 620 430" role="img">
+          <rect width="620" height="430" rx="12" fill="#102f43"/>
+          <g fill="#1a4054">
+            {[{x:70,y:74,w:92,h:74},{x:205,y:52,w:118,h:82},{x:370,y:74,w:150,h:66},{x:94,y:248,w:122,h:84},{x:350,y:246,w:188,h:94},{x:257,y:164,w:74,h:58}].map((b,i)=><rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} rx="5"/>)}
+          </g>
+          <g stroke="#315769" strokeWidth="7" fill="none">
+            <path d="M52 188 C170 188 184 128 304 128 S438 188 568 188"/>
+            <path d="M96 358 C150 310 230 300 312 300 S430 246 536 246"/>
+            <path d="M304 128 L312 300"/>
+          </g>
+          {(corridor?.snapshot?.edges||[
+            {id:"demo-a",from:"A",to:"F",status:"OPEN"},
+            {id:"demo-b",from:"F",to:"G",status:"OPEN"},
+          ]).slice(0,9).map((edge:any,i:number)=>{
+            const from=nodes.find((node:any)=>node.id===edge.from);
+            const to=nodes.find((node:any)=>node.id===edge.to);
+            if(!from||!to)return null;
+            const x1=70+(from.x+5)/9.2*490,y1=58+(from.z+3)/6*300;
+            const x2=70+(to.x+5)/9.2*490,y2=58+(to.z+3)/6*300;
+            return <line key={edge.id||i} x1={x1} y1={y1} x2={x2} y2={y2} stroke={edge.status==="BLOCKED"?"#e0955b":edge.status==="RESTRICTED"?"#d8b66a":"#64b8c7"} strokeWidth="5" strokeLinecap="round" strokeDasharray={edge.status==="BLOCKED"?"8 8":undefined}/>;
+          })}
+          {(corridor?.snapshot?.nodes||[]).map((node:any)=>{
+            const x=70+(node.x+5)/9.2*490,y=58+(node.z+3)/6*300;
+            return <g key={node.id}><circle cx={x} cy={y} r="9" fill="#d9edf1" stroke="#65bac8" strokeWidth="4"/><text x={x} y={y+26} textAnchor="middle" fill="#9ec0ca" fontSize="10" fontWeight="700">{node.name}</text></g>;
+          })}
+        </svg>
+        <div className="network-status">
+          <div><span>ACTIVE CORRIDOR</span><b>{project?.name||"Loading published project…"}</b></div>
+          <div><span>CONSTRUCTION</span><b>{openZones} active zones</b></div>
+          <div><span>BLOCKED SEGMENTS</span><b>{blockedEdges}</b></div>
+        </div>
+      </div>
+    </section>
+    <section className="landing-status-strip">
+      <div><small>PUBLIC ACCESS</small><b>Pedestrian planning · No login</b></div>
+      <div><small>ENGINEERING</small><b>Draft · Publish · Verify</b></div>
+      <div><small>WINTER CONDITIONS</small><b>{weather?.source==="OPEN_METEO"?"Open-Meteo forecast":"Scenario fallback"}{weather?.temperature!=null?` · ${weather.temperature}°C`:""}</b></div>
+      <div><small>DATA STATE</small><b>{corridor?"Active published version":"Connecting to corridor"}</b></div>
+    </section>
+    <footer className="landing-footer"><span>PassageWorks Winter · Synthetic demonstration corridor</span><nav><Link to="/pedestrian">Pedestrian</Link><Link to="/login">Engineer sign-in</Link></nav></footer>
+  </main>;
 }
 
 function PedestrianPage({user}:{user:User|null}) {
@@ -145,7 +221,28 @@ function PedestrianPage({user}:{user:User|null}) {
 function LoginPage({login}:{login:(email:string,password:string)=>Promise<User>}) {
   const navigate=useNavigate();const[email,setEmail]=useState("engineer@passageworks.demo");const[password,setPassword]=useState("PassageWorks!2026");const[name,setName]=useState("");const[register,setRegister]=useState(false);const[error,setError]=useState("");const[message,setMessage]=useState("");const[busy,setBusy]=useState(false);
   async function handle(e:React.FormEvent){e.preventDefault();setError("");setMessage("");setBusy(true);try{if(register){await api.register({name,email,password,role:"ENGINEER"});setRegister(false);setMessage("Engineer account created. Administrator approval is required before sign in.")}else{const u=await login(email,password);navigate(u.role==="PEDESTRIAN"?"/":"/engineer")}}catch(e:any){setError(e.message)}finally{setBusy(false)}}
-  return <main className="login-shell"><form className="login-card" onSubmit={handle}><div className="brand login-brand"><span className="brand-mark"><Snowflake size={18}/></span><span>PASSAGEWORKS <b>WINTER</b></span></div><h1>{register?"Engineer registration":"Engineer access"}</h1><p>{register?"Create an account. Administrator approval is required.":"Use a seeded development account or approved engineer account."}</p>{register&&<label>Name<input value={name} onChange={e=>setName(e.target.value)} required minLength={2}/></label>}<label>Email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required/></label><label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} required minLength={8}/></label>{error&&<div className="inline-error"><AlertTriangle size={16}/>{error}</div>}{message&&<div className="status-banner">{message}</div>}<button className="primary full" disabled={busy}>{busy?"Please wait…":register?"Request engineer account":"Sign in"}</button><button type="button" className="secondary full" onClick={()=>{setRegister(!register);setError("");setMessage("")}}>{register?"Back to sign in":"Create engineer account"}</button>{!register&&<div className="demo-credentials"><b>Development-only demo password</b><code>PassageWorks!2026</code></div>}</form></main>;
+  return <main className="login-shell">
+    <section className="login-aside">
+      <Link className="brand login-brand" to="/"><span className="brand-mark"><Snowflake size={18}/></span><span>PASSAGEWORKS <b>WINTER</b></span></Link>
+      <div><span className="landing-kicker"><span/> ENGINEER OPERATIONS</span><h2>Plan, publish and verify corridor changes.</h2><p>Private drafts, published versions and construction data remain protected by server-side authorization.</p></div>
+      <Link className="login-return" to="/"><ArrowRight size={16}/> Return to entry</Link>
+    </section>
+    <section className="login-form-area">
+      <form className="login-card" onSubmit={handle}>
+        <span className="eyebrow">{register?"NEW ENGINEER ACCOUNT":"SECURE WORKSPACE"}</span>
+        <h1>{register?"Request engineering access":"Sign in to PassageWorks"}</h1>
+        <p>{register?"Create an account. Administrator approval is required before you can access the workspace.":"Use an approved engineer account or the development account."}</p>
+        {register&&<label>Full name<input value={name} onChange={e=>setName(e.target.value)} required minLength={2} placeholder="Your name"/></label>}
+        <label>Email address<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="name@organization.com"/></label>
+        <label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} required minLength={8} placeholder="Enter your password"/></label>
+        {error&&<div className="inline-error"><AlertTriangle size={16}/>{error}</div>}
+        {message&&<div className="status-banner">{message}</div>}
+        <button className="primary full" disabled={busy}>{busy?"Please wait…":register?"Request engineer account":"Sign in"}<ArrowRight size={16}/></button>
+        <button type="button" className="secondary full" onClick={()=>{setRegister(!register);setError("");setMessage("")}}>{register?"Back to sign in":"Create engineer account"}</button>
+        {!register&&<div className="demo-credentials"><b>Development account</b><code>engineer@passageworks.demo</code><code>PassageWorks!2026</code></div>}
+      </form>
+    </section>
+  </main>;
 }
 
 function EngineerPage({user}:{user:User|null}) {
@@ -153,6 +250,7 @@ function EngineerPage({user}:{user:User|null}) {
   const[engineers,setEngineers]=useState<any[]>([]);
   const[simulations,setSimulations]=useState<any[]>([]);const[barriers,setBarriers]=useState(true);const[walkway,setWalkway]=useState(true);const[message,setMessage]=useState("");const[draft,setDraft]=useState<any>(null);const[versions,setVersions]=useState<any[]>([]);const[activity,setActivity]=useState<any[]>([]);
   const[analysisCorridor,setAnalysisCorridor]=useState<any>(null);const[weatherScenario,setWeatherScenario]=useState<Weather>("NORMAL");const[forecast,setForecast]=useState<any>(null);const[forecastError,setForecastError]=useState("");const[selectedEdgeId,setSelectedEdgeId]=useState<string|null>(null);const[zoneType,setZoneType]=useState<ConstructionFeature>("TEMPORARY_WALKWAY");
+  const[reportFilter,setReportFilter]=useState("ALL");const[accessibilityProfile,setAccessibilityProfile]=useState("wheelchair");const[layoutAnalysis,setLayoutAnalysis]=useState("CURRENT");
   useEffect(()=>{api.projects().then(async ps=>{setProjects(ps);if(ps[0]){const p=await api.project(ps[0].id);setProject(p);setZones(await api.zones(ps[0].id));setSimulations(await api.simulations(ps[0].id));setDraft(await api.draft(ps[0].id));setVersions(await api.versions(ps[0].id));setActivity(await api.activity(ps[0].id))}}).catch(e=>setMessage(e.message));api.reports().then(setReports).catch(()=>{});if(user?.role==="ADMIN")api.engineers().then(setEngineers).catch(()=>{})},[]);
   useEffect(()=>{
     if(!project)return;
@@ -274,7 +372,16 @@ function EngineerPage({user}:{user:User|null}) {
       "Weather is forecast/scenario data and does not establish local sidewalk or crossing conditions.",
       "Validate construction geometry, lighting, crossing operation and temporary accessible paths in the field before operational use.",
     ]);
-    doc.save("passageworks-winter-report.pdf");
+    const fileName="passageworks-winter-report.pdf";
+    doc.save(fileName);
+    if(project){
+      const pdfDataUrl=doc.output("datauristring") as string;
+      const pdfBase64=pdfDataUrl.split(",")[1];
+      try{
+        const stored=await api.exportReport({projectId:project.id,fileName,pdfBase64});
+        setMessage(`Report downloaded. Server storage: ${stored.storage==="AWS_S3_CONFIGURED"?"configured S3 adapter":"local fallback"}.`);
+      }catch(error:any){setMessage(`Report downloaded, but server storage failed: ${error.message}`)}
+    }
     }catch(error){setMessage(`Report export failed: ${error instanceof Error?error.message:String(error)}`)}
   }
   const openReports=reports.filter(r=>r.verificationStatus==="PENDING").length;
@@ -303,9 +410,17 @@ function EngineerPage({user}:{user:User|null}) {
       {(active==="Construction Zones"||active==="Projects")&&<div className="panel"><div className="panel-header"><h2>{active==="Projects"?"Projects":"Construction zones"}</h2>{active==="Projects"&&<button className="primary" onClick={createProject}><Plus size={14}/>Create project</button>}<span>{active==="Projects"?projects.length:zones.length} records</span></div><div className="table">{active==="Projects"?projects.map(p=><div className="table-row" key={p.id}><b>{p.name}</b><span>{p.locationName}</span><span>{p.status}</span></div>):zones.map(z=><div className="table-row" key={z.id}><b>{z.name}</b><span>{z.obstructionType}</span><button onClick={()=>toggleZone(z)}>{z.status==="ACTIVE"?"Close zone":"Activate"}</button></div>)}</div></div>}
       {active==="Simulations"&&project&&<Suspense fallback={<div className="panel empty-state">Loading simulation workspace…</div>}><PedestrianSimulation key={project.id} projectId={project.id} projectName={project.name} onPersist={persistSimulation}/></Suspense>}
       {active==="Winter Conditions"&&<div className="panel"><div className="panel-header"><h2>Winter conditions</h2><span className="demo-tag">{forecast?.source==="OPEN_METEO"?"OPEN-METEO FORECAST":"LOCAL SCENARIO"}</span></div><label>Scenario<select value={weatherScenario} onChange={event=>setWeatherScenario(event.target.value as Weather)}><option value="NORMAL">Normal winter morning</option><option value="FOG">Dense fog</option><option value="COLD">Cold winter morning</option></select></label>{forecastError&&<div className="inline-error">{forecastError}</div>}<div className="metric-grid"><div className="metric-card"><span>Temperature</span><strong>{forecast?`${forecast.temperature}°C`:"—"}</strong></div><div className="metric-card"><span>Forecast visibility</span><strong>{forecast?`${forecast.visibility} m`:"—"}</strong></div><div className="metric-card"><span>Wind speed</span><strong>{forecast?`${forecast.windSpeed} km/h`:"—"}</strong></div><div className="metric-card"><span>Precipitation</span><strong>{forecast?`${forecast.precipitation} mm`:"—"}</strong></div></div><p>{forecast?.note||"Forecast visibility is not street-level visibility. Unknown lighting remains unknown, and precipitation alone does not establish that a footpath is slippery."}</p><div className="condition-row"><span>Forecast timestamp</span><b>{forecast?.forecastTimestamp||"Unavailable"}</b></div><div className="condition-row"><span>Corridor lighting marked unknown</span><b>{unknownLightingEdges.length} segments</b></div><div className="condition-row"><span>Winter scenario in published corridor</span><b>{analysisCorridor?.snapshot?.weatherScenario||"Not loaded"}</b></div></div>}
-      {active==="Accessibility Analysis"&&<div className="panel"><div className="panel-header"><h2>Published corridor accessibility screening</h2><span className="demo-tag">SYNTHETIC DATA</span></div><p>Screening uses published edge attributes only. It is not a site survey or a guarantee of accessibility.</p><div className="metric-grid"><div className="metric-card"><span>Open step-free segments (≥1.5 m, ramp known)</span><strong>{stepFreeEdges.length}</strong></div><div className="metric-card"><span>Blocked segments</span><strong>{blockedEdges.length}</strong></div><div className="metric-card"><span>Unknown access attributes</span><strong>{unknownAccessEdges.length}</strong></div><div className="metric-card"><span>Unknown lighting</span><strong>{unknownLightingEdges.length}</strong></div></div><div className="table">{corridorEdges.map((edge:any)=><div className="table-row" key={edge.id}><b>{edge.name}</b><span>{edge.status} · {edge.width===null?"width unknown":`${edge.width} m clear width`}</span><span>Step-free: {edge.stepFree===null?"unknown":edge.stepFree?"yes":"no"} · Ramp: {edge.ramp===null?"unknown":edge.ramp?"yes":"no"} · Light: {edge.lighting.toLowerCase()}</span></div>)}</div><p>Unknown or poor lighting requires field verification for low-vision users. Closed paths are excluded from accessible routing.</p></div>}
-      {active==="Reports"&&<div className="panel"><h2>Pedestrian reports</h2><p>Submissions start pending and unverified. Only administrators can change review status.</p><div className="report-review-list">{reports.map(report=><article className="report-review" key={report.id}><div><b>{report.location}</b><span>{report.issueType} · {report.description}</span><small>Submitted {new Date(report.createdAt).toLocaleString()} · Current state: {report.verificationStatus}{report.reviewedBy?` · Reviewed by ${report.reviewedBy.name}`:""}</small></div><label>Review note<textarea maxLength={1000} disabled={user?.role!=="ADMIN"} value={reportNotes[report.id]??report.reviewNote??""} onChange={event=>setReportNotes(current=>({...current,[report.id]:event.target.value}))}/></label><div className="report-review-actions"><select disabled={user?.role!=="ADMIN"} value={reportStatuses[report.id]??report.verificationStatus} onChange={event=>setReportStatuses(current=>({...current,[report.id]:event.target.value}))}><option>PENDING</option><option>VERIFIED</option><option>REJECTED</option><option>RESOLVED</option></select><button className="primary" disabled={user?.role!=="ADMIN"} onClick={()=>void reviewReport(report.id,reportStatuses[report.id]??report.verificationStatus,reportNotes[report.id]??report.reviewNote??"")}>Save review</button></div>{report.reviewHistory?.length>0&&<details><summary>Review history ({report.reviewHistory.length})</summary>{report.reviewHistory.map((review:any)=><p key={review.id}>{review.oldStatus} → {review.newStatus} · {review.reviewer?.name||"Admin"} · {review.note||"No note"}</p>)}</details>}</article>)}</div></div>}
-      {active==="Account"&&<div className="panel"><h2>Account and access</h2><p>Engineer account and role permissions are enforced by the backend.</p>{user?.role==="ADMIN"?<div className="table">{engineers.map(engineer=><div className="table-row" key={engineer.id}><b>{engineer.name}</b><span>{engineer.email}</span><span>{engineer.accountStatus}</span>{engineer.accountStatus==="PENDING"?<><button onClick={()=>void reviewEngineer(engineer.id,true)}>Approve</button><button onClick={()=>void reviewEngineer(engineer.id,false)}>Reject</button></>:null}</div>)}</div>:<p>Administrator-only account controls are available to the seeded admin.</p>}</div>}
+      {active==="Accessibility Analysis"&&<div className="panel accessibility-panel"><div className="panel-header"><div><span className="eyebrow">PUBLISHED CORRIDOR AUDIT</span><h2>Accessibility screening</h2></div><span className="demo-tag">PROTOTYPE ASSUMPTIONS</span></div><p>This screen uses published edge attributes only. Unknown values remain unknown and are not treated as accessible.</p><div className="analysis-controls"><label>Pedestrian profile<select value={accessibilityProfile} onChange={event=>setAccessibilityProfile(event.target.value)}><option value="general">General pedestrian</option><option value="wheelchair">Wheelchair user</option><option value="elderly">Elderly pedestrian</option><option value="low-vision">Low-vision pedestrian</option><option value="stroller">Stroller user</option></select></label><label>Route condition<select value={layoutAnalysis} onChange={event=>setLayoutAnalysis(event.target.value)}><option value="CURRENT">Current state</option><option value="TEMPORARY">Temporary walkway</option><option value="SOUTH">South diversion</option></select></label></div><div className="metric-grid"><div className="metric-card"><div className="metric-icon cyan"><Accessibility/></div><span>Open step-free segments</span><strong>{stepFreeEdges.length}</strong></div><div className="metric-card"><div className="metric-icon amber"><MapPin/></div><span>Blocked segments</span><strong>{blockedEdges.length}</strong></div><div className="metric-card"><div className="metric-icon red"><AlertTriangle/></div><span>Unknown access attributes</span><strong>{unknownAccessEdges.length}</strong></div><div className="metric-card"><div className="metric-icon blue"><CloudFog/></div><span>Unknown lighting</span><strong>{unknownLightingEdges.length}</strong></div></div><div className="accessibility-summary"><div><span>PROFILE</span><b>{accessibilityProfile.replace("-"," ")}</b></div><div><span>CONFIGURATION</span><b>{layoutAnalysis==="CURRENT"?"Published corridor":layoutAnalysis==="TEMPORARY"?"Temporary walkway width ≥2.1 m":"South service lane"}</b></div><div><span>PRIMARY RESTRICTION</span><b>{blockedEdges[0]?.name||"No active blocked edge in published state"}</b></div></div><div className="table accessibility-table"><div className="table-row table-heading"><b>Segment</b><span>Clear width / status</span><span>Profile impact</span></div>{corridorEdges.map((edge:any)=>{
+        const width=layoutAnalysis==="TEMPORARY"&&edge.id==="D-G"?2.1:edge.width;
+        const stepFree=layoutAnalysis==="TEMPORARY"&&edge.id==="D-G"?true:edge.stepFree;
+        const ramp=layoutAnalysis==="TEMPORARY"&&edge.id==="D-G"?true:edge.ramp;
+        const inadequate=(accessibilityProfile==="wheelchair"||accessibilityProfile==="stroller")&&(edge.status==="BLOCKED"||width===null||width<1.5||stepFree!==true||ramp!==true);
+        const lowVision=accessibilityProfile==="low-vision"&&(edge.lighting==="UNKNOWN"||edge.lighting==="POOR");
+        const impact=edge.status==="BLOCKED"?"Excluded — blocked segment":inadequate?"Restricted — fails configured width/step-free threshold":lowVision?"Unknown/poor lighting — field verification required":"Suitable under published attributes";
+        return <div className="table-row" key={edge.id}><b>{edge.name}</b><span>{edge.status} · {width===null?"width unknown":`${width} m`} · {stepFree===null?"step-free unknown":stepFree?"step-free":"not step-free"} · {ramp===null?"ramp unknown":ramp?"ramp known":"no ramp"}</span><span className={inadequate||lowVision||edge.status==="BLOCKED"?"impact-restricted":"impact-suitable"}>{impact}</span></div>
+      })}</div><p className="data-limit">Minimum prototype thresholds: 1.5 m clear width and known step-free/ramp attributes. These are not legal or regulatory certifications.</p></div>}
+      {active==="Reports"&&<div className="panel"><div className="panel-header"><div><span className="eyebrow">PUBLIC ISSUE WORKFLOW</span><h2>Pedestrian reports</h2></div><span>{reports.length} records</span></div><p>Submissions start pending and unverified. Notes and status changes are audited by the reviewing administrator.</p><div className="report-filters">{["ALL","PENDING","VERIFIED","REJECTED","RESOLVED"].map(status=><button key={status} className={reportFilter===status?"active":""} onClick={()=>setReportFilter(status)}>{status}</button>)}</div><div className="report-review-list">{reports.filter(report=>reportFilter==="ALL"||report.verificationStatus===reportFilter).map(report=><article className="report-review" key={report.id}><div><b>{report.location}</b><span>{report.issueType} · {report.description}</span><small>#{report.id.slice(-8).toUpperCase()} · Submitted {new Date(report.createdAt).toLocaleString()} · {report.pedestrianProfile?`Profile: ${report.pedestrianProfile}`:"Profile not supplied"} · Current state: {report.verificationStatus}{report.reviewedBy?` · Reviewed by ${report.reviewedBy.name}`:""}</small></div><label>Review note<textarea maxLength={1000} disabled={user?.role!=="ADMIN"} value={reportNotes[report.id]??report.reviewNote??""} onChange={event=>setReportNotes(current=>({...current,[report.id]:event.target.value}))}/></label><div className="report-review-actions"><select disabled={user?.role!=="ADMIN"} value={reportStatuses[report.id]??report.verificationStatus} onChange={event=>setReportStatuses(current=>({...current,[report.id]:event.target.value}))}><option>PENDING</option><option>VERIFIED</option><option>REJECTED</option><option>RESOLVED</option></select><button className="primary" disabled={user?.role!=="ADMIN"} onClick={()=>void reviewReport(report.id,reportStatuses[report.id]??report.verificationStatus,reportNotes[report.id]??report.reviewNote??"")}>Save review</button></div>{report.reviewHistory?.length>0&&<details><summary>Review history ({report.reviewHistory.length})</summary>{report.reviewHistory.map((review:any)=><p key={review.id}>{review.oldStatus} → {review.newStatus} · {review.reviewer?.name||"Admin"} · {review.note||"No note"} · {new Date(review.createdAt).toLocaleString()}</p>)}</details>}</article>)}</div>{reports.filter(report=>reportFilter==="ALL"||report.verificationStatus===reportFilter).length===0&&<div className="empty-state">No reports match this filter.</div>}</div>}
+      {active==="Account"&&<div className="panel"><div className="panel-header"><div><span className="eyebrow">AUTHENTICATED SESSION</span><h2>Account and access</h2></div><span className="demo-tag">SERVER VERIFIED</span></div><div className="accessibility-summary"><div><span>NAME</span><b>{user?.name}</b></div><div><span>EMAIL</span><b>{user?.email}</b></div><div><span>ROLE / STATUS</span><b>{user?.role} · {user?.accountStatus}</b></div></div><p>Role permissions and project ownership are enforced by the backend. Pedestrian mode remains available without exposing private drafts.</p>{user?.role==="ADMIN"?<div className="table"><div className="panel-header"><h2>Engineer accounts</h2></div>{engineers.map(engineer=><div className="table-row" key={engineer.id}><b>{engineer.name}</b><span>{engineer.email}</span><span>{engineer.accountStatus}</span>{engineer.accountStatus==="PENDING"?<><button onClick={()=>void reviewEngineer(engineer.id,true)}>Approve</button><button onClick={()=>void reviewEngineer(engineer.id,false)}>Reject</button></>:null}</div>)}</div>:<p>Administrator-only engineer approval controls are available to the admin account.</p>}</div>}
     </section>
   </main>;
 }
@@ -319,7 +434,8 @@ export default function App(){
   return <>
     <Header user={auth.user} logout={auth.logout}/>
     <Routes>
-      <Route path="/" element={<PedestrianPage user={auth.user}/>}/>
+      <Route path="/" element={<LandingPage user={auth.user}/>}/>
+      <Route path="/pedestrian" element={<PedestrianPage user={auth.user}/>}/>
       <Route path="/login" element={protectedEngineer?<Navigate to="/engineer"/>:<LoginPage login={auth.login}/>}/>
       <Route path="/engineer" element={protectedEngineer?<EngineerPage user={auth.user}/>:<Navigate to="/login"/>}/>
       <Route path="*" element={<Navigate to="/"/>}/>

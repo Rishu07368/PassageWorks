@@ -15,6 +15,7 @@ Generated dependency directories, build output, local `.env` files and the SQLit
 | `backend/tsconfig.json` | Backend TypeScript compiler settings | TypeScript | Backend source/tests |
 | `backend/src/server.ts` | REST routes, authentication, authorization, project publication, routing, weather, reports and simulation persistence | Express, Prisma, Zod, bcrypt, JWT, `corridorState.ts` | Frontend API and SQLite |
 | `backend/src/corridorState.ts` | Typed synthetic corridor data and snapshot validation | TypeScript | Seed, project creation, route/public APIs |
+| `backend/src/services/reportStorage.ts` | Local PDF fallback and optional AWS S3 report upload adapter | Node fs/path, optional AWS SDK | Engineering report export endpoint |
 | `backend/prisma/schema.prisma` | SQLite models and relations | Prisma | Prisma Client and migration |
 | `backend/prisma/seed.ts` | Seed demo roles, project, published version and sample records | Prisma, bcrypt, `corridorState.ts` | Local SQLite |
 | `backend/prisma/migrations/migration_lock.toml` | Prisma migration provider metadata | Prisma Migrate | Migration history |

@@ -205,7 +205,7 @@ Pedestrian submits issue
     → PATCH /api/admin/reports/:id persists the decision
 ```
 
-Engineer report export reads the currently loaded project, zones and simulation summaries in the browser and downloads a PDF. Local storage is used for application data. AWS/S3, Cognito, API Gateway and Lambda are not configured or represented as connected.
+Engineer report export reads the currently loaded project, zones and simulation summaries in the browser and downloads a PDF. The server stores the same PDF in `backend/storage/reports/` by default. If `AWS_REGION` and `AWS_S3_REPORT_BUCKET` are supplied, the optional S3 adapter uploads to `passageworks-reports/<date>/<file>`; upload failures fall back to local storage. AWS/S3, Cognito, API Gateway and Lambda are never represented as live until their runtime configuration is present and verified.
 
 ## 12. Runtime and configuration
 
